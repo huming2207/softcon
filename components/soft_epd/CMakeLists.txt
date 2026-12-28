@@ -6,14 +6,17 @@ idf_component_register(
         "include"
     REQUIRES
         "softcon_bsp"
-        "esp_lcd"
         "esp_driver_mcpwm"
         "esp_driver_gpio"
+        "esp_driver_dma"
+        "esp_hal_lcd"
         "esp_timer"
     PRIV_REQUIRES
         "esp_hal_gpio"
         "esp_hal_mcpwm"
-        "esp_hal_lcd"
+        "esp_hal_i2s"
+        "esp_hal_dma"
+        "esp_hw_support"
         "esp_rom"
         "soc"
 )
