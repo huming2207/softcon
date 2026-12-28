@@ -1,4 +1,6 @@
 #include "bringup_cli.hpp"
+#include "epd_fb.hpp"
+#include "epd_waveform.hpp"
 #include "soft_epd.hpp"
 #include "softcon_bsp.hpp"
 #include "softcon_pins.hpp"
@@ -56,7 +58,7 @@ esp_err_t bringup_cli::deinit()
 
 esp_err_t bringup_cli::register_commands()
 {
-    const std::array<esp_console_cmd_t, 13> cmds = {{
+    const std::array<esp_console_cmd_t, 15> cmds = {{
         {
             .command = "sysinfo",
             .help = "Show chip, clock, SRAM/PSRAM, RTC XTAL, and PMIC status",
@@ -161,6 +163,24 @@ esp_err_t bringup_cli::register_commands()
             .help = "Pulse EPD pins with unique burst counts (HV off) for LA mapping",
             .hint = "[ctrl|data|all] [repeats]",
             .func = &bringup_cli::cmd_pin_id,
+            .argtable = nullptr,
+            .func_w_context = nullptr,
+            .context = nullptr,
+        },
+        {
+            .command = "epd",
+            .help = "Framebuffer, pattern draw, and display refresh (add 'dry' for HV-off LA test)",
+            .hint = "<init [pclk_mhz] [msb|lsb] [direct|jp1] | deinit | info | clear [dry] | demo <checker|ramp|bars|card|rect> ... | refresh <init|du|gc16|gl16|a2|raw N> [dry]>",
+            .func = &bringup_cli::cmd_epd,
+            .argtable = nullptr,
+            .func_w_context = nullptr,
+            .context = nullptr,
+        },
+        {
+            .command = "wf",
+            .help = "Manage epd_waveform WBF loader",
+            .hint = "<info | load <path> | unload | verify>",
+            .func = &bringup_cli::cmd_wf,
             .argtable = nullptr,
             .func_w_context = nullptr,
             .context = nullptr,
@@ -367,7 +387,9 @@ int bringup_cli::run_sd_test()
 
 int bringup_cli::run_gpio_safe()
 {
-    if (soft_epd::instance()->is_initialized()) {
+    if (epd_fb::instance()->is_initialized()) {
+        epd_fb::instance()->deinit();
+    } else if (soft_epd::instance()->is_initialized()) {
         soft_epd::instance()->deinit();
     }
 
@@ -550,6 +572,18 @@ int bringup_cli::run_bus_test(int argc, char **argv)
     }
 
     panel_spec_t spec = PANEL_1024X758_8BIT;
+    if (argc >= 6) {
+        if (std::strcmp(argv[5], "1024x758") == 0) {
+            spec = PANEL_1024X758_8BIT;
+        } else if (std::strcmp(argv[5], "1200x825") == 0) {
+            spec = PANEL_1200X825_8BIT;
+        } else if (std::strcmp(argv[5], "1600x1200") == 0) {
+            spec = PANEL_1600X1200_16BIT;
+        } else {
+            printf("Unknown panel profile: %s (use 1024x758|1200x825|1600x1200)\n", argv[5]);
+            return 1;
+        }
+    }
     if (argc >= 4) {
         long mhz = std::strtol(argv[3], nullptr, 10);
         if (mhz < 2 || mhz > 40) {
@@ -562,6 +596,10 @@ int bringup_cli::run_bus_test(int argc, char **argv)
         if (spec.ckv_on_ns > max_on_ns) {
             spec.ckv_on_ns = max_on_ns;
         }
+    }
+
+    if (epd_fb::instance()->is_initialized()) {
+        epd_fb::instance()->deinit();
     }
 
     auto *epd = soft_epd::instance();
@@ -577,7 +615,9 @@ int bringup_cli::run_bus_test(int argc, char **argv)
         }
     }
 
-    bool need_reinit = !epd->is_initialized() || (epd->get_spec().pclk_hz != spec.pclk_hz) || (epd->is_loopback_mode() != use_jp1);
+    const panel_spec_t &cur = epd->get_spec();
+    bool need_reinit = !epd->is_initialized() || (cur.pclk_hz != spec.pclk_hz) || (cur.width != spec.width) ||
+                       (cur.height != spec.height) || (cur.bus_width != spec.bus_width) || (epd->is_loopback_mode() != use_jp1);
     if (need_reinit) {
         epd->deinit();
         esp_err_t ret = epd->init(spec, use_jp1);
@@ -597,7 +637,11 @@ int bringup_cli::run_bus_test(int argc, char **argv)
 
 int bringup_cli::run_bus_stop()
 {
-    soft_epd::instance()->deinit();
+    if (epd_fb::instance()->is_initialized()) {
+        epd_fb::instance()->deinit();
+    } else {
+        soft_epd::instance()->deinit();
+    }
     printf("soft_epd stopped; all EPD pins restored LOW\n");
     return 0;
 }
@@ -612,16 +656,20 @@ int bringup_cli::run_pin_id(int argc, char **argv)
 
     const char *group = (argc >= 2) ? argv[1] : "ctrl";
     bool do_data = false;
+    bool do_high = false;
     bool do_ctrl = false;
     if (std::strcmp(group, "ctrl") == 0) {
         do_ctrl = true;
     } else if (std::strcmp(group, "data") == 0) {
         do_data = true;
+    } else if (std::strcmp(group, "high") == 0) {
+        do_high = true;
     } else if (std::strcmp(group, "all") == 0) {
         do_data = true;
+        do_high = true;
         do_ctrl = true;
     } else {
-        printf("Usage: pin_id [ctrl|data|all] [repeats]\n");
+        printf("Usage: pin_id [ctrl|data|high|all] [repeats]\n");
         return 1;
     }
 
@@ -634,7 +682,9 @@ int bringup_cli::run_pin_id(int argc, char **argv)
         }
     }
 
-    if (soft_epd::instance()->is_initialized()) {
+    if (epd_fb::instance()->is_initialized()) {
+        epd_fb::instance()->deinit();
+    } else if (soft_epd::instance()->is_initialized()) {
         soft_epd::instance()->deinit();
     }
     bsp->reclaim_epd_gpios_safe_low();
@@ -643,44 +693,53 @@ int bringup_cli::run_pin_id(int argc, char **argv)
         const char *name;
         gpio_num_t gpio;
         uint8_t pulses;
+        uint8_t group_id;  // 0=data(D0..D7), 1=high(D8..D15), 2=ctrl
     };
 
-    const std::array<pin_entry_t, 15> all_pins = {{
-        {"D0", softcon_pins::EPD_DATA[0], 1},
-        {"D1", softcon_pins::EPD_DATA[1], 2},
-        {"D2", softcon_pins::EPD_DATA[2], 3},
-        {"D3", softcon_pins::EPD_DATA[3], 4},
-        {"D4", softcon_pins::EPD_DATA[4], 5},
-        {"D5", softcon_pins::EPD_DATA[5], 6},
-        {"D6", softcon_pins::EPD_DATA[6], 7},
-        {"D7", softcon_pins::EPD_DATA[7], 8},
-        {"CKH", softcon_pins::EPD_CKH, 1},
-        {"SPH", softcon_pins::EPD_SPH, 2},
-        {"LEH", softcon_pins::EPD_LEH, 3},
-        {"OEH", softcon_pins::EPD_OEH, 4},
-        {"OEV", softcon_pins::EPD_OEV, 5},
-        {"CKV", softcon_pins::EPD_CKV, 6},
-        {"SPV", softcon_pins::EPD_SPV, 7},
+    const std::array<pin_entry_t, 23> all_pins = {{
+        {"D0", softcon_pins::EPD_DATA[0], 1, 0},
+        {"D1", softcon_pins::EPD_DATA[1], 2, 0},
+        {"D2", softcon_pins::EPD_DATA[2], 3, 0},
+        {"D3", softcon_pins::EPD_DATA[3], 4, 0},
+        {"D4", softcon_pins::EPD_DATA[4], 5, 0},
+        {"D5", softcon_pins::EPD_DATA[5], 6, 0},
+        {"D6", softcon_pins::EPD_DATA[6], 7, 0},
+        {"D7", softcon_pins::EPD_DATA[7], 8, 0},
+        {"D8", softcon_pins::EPD_DATA[8], 1, 1},
+        {"D9", softcon_pins::EPD_DATA[9], 2, 1},
+        {"D10", softcon_pins::EPD_DATA[10], 3, 1},
+        {"D11", softcon_pins::EPD_DATA[11], 4, 1},
+        {"D12", softcon_pins::EPD_DATA[12], 5, 1},
+        {"D13", softcon_pins::EPD_DATA[13], 6, 1},
+        {"D14", softcon_pins::EPD_DATA[14], 7, 1},
+        {"D15", softcon_pins::EPD_DATA[15], 8, 1},
+        {"CKH", softcon_pins::EPD_CKH, 1, 2},
+        {"SPH", softcon_pins::EPD_SPH, 2, 2},
+        {"LEH", softcon_pins::EPD_LEH, 3, 2},
+        {"OEH", softcon_pins::EPD_OEH, 4, 2},
+        {"OEV", softcon_pins::EPD_OEV, 5, 2},
+        {"CKV", softcon_pins::EPD_CKV, 6, 2},
+        {"SPV", softcon_pins::EPD_SPV, 7, 2},
     }};
 
     printf("Pulsing %s (%ld repeats, 200us H/L):\n", group, repeats);
     for (size_t i = 0; i < all_pins.size(); i++) {
-        bool is_data = (i < 8);
-        if ((is_data && !do_data) || (!is_data && !do_ctrl)) {
+        uint8_t gid = all_pins[i].group_id;
+        if ((gid == 0 && !do_data) || (gid == 1 && !do_high) || (gid == 2 && !do_ctrl)) {
             continue;
         }
-        uint8_t pulses = (do_data && do_ctrl) ? static_cast<uint8_t>(i + 1) : all_pins[i].pulses;
+        uint8_t pulses = (do_data && do_high && do_ctrl) ? static_cast<uint8_t>(i + 1) : all_pins[i].pulses;
         printf("  %s (IO%d): %u pulse(s)\n", all_pins[i].name, (int)all_pins[i].gpio, pulses);
     }
     fflush(stdout);
 
     for (long r = 0; r < repeats; r++) {
         for (size_t i = 0; i < all_pins.size(); i++) {
-            bool is_data = (i < 8);
-            if ((is_data && !do_data) || (!is_data && !do_ctrl)) {
+            uint8_t gid = all_pins[i].group_id;
+            if ((gid == 0 && !do_data) || (gid == 1 && !do_high) || (gid == 2 && !do_ctrl)) {
                 continue;
             }
-            uint8_t pulses = (do_data && do_ctrl) ? static_cast<uint8_t>(i + 1) : all_pins[i].pulses;
+            uint8_t pulses = (do_data && do_high && do_ctrl) ? static_cast<uint8_t>(i + 1) : all_pins[i].pulses;
             for (uint8_t p = 0; p < pulses; p++) {
                 gpio_ll_set_level(&GPIO, all_pins[i].gpio, 1);
                 esp_rom_delay_us(200);
@@ -695,6 +754,284 @@ int bringup_cli::run_pin_id(int argc, char **argv)
     bsp->reclaim_epd_gpios_safe_low();
     printf("pin_id done\n");
     return 0;
+}
+
+int bringup_cli::run_epd(int argc, char **argv)
+{
+    if (argc < 2) {
+        printf("Usage: epd <init [pclk_mhz] [msb|lsb] [direct|jp1] | deinit | info | clear [dry] | demo <checker|ramp|bars|card|rect> ... | refresh <init|du|gc16|gl16|a2|raw N> [dry]>\n");
+        return 1;
+    }
+
+    auto *fb = epd_fb::instance();
+
+    if (std::strcmp(argv[1], "init") == 0) {
+        panel_spec_t spec = PANEL_1024X758_8BIT;
+        bool use_jp1 = false;
+        if (argc >= 6) {
+            if (std::strcmp(argv[5], "1024x758") == 0) {
+                spec = PANEL_1024X758_8BIT;
+            } else if (std::strcmp(argv[5], "1200x825") == 0) {
+                spec = PANEL_1200X825_8BIT;
+            } else if (std::strcmp(argv[5], "1600x1200") == 0) {
+                spec = PANEL_1600X1200_16BIT;
+            } else {
+                printf("Unknown panel profile: %s (use 1024x758|1200x825|1600x1200)\n", argv[5]);
+                return 1;
+            }
+        }
+        if (argc >= 3) {
+            long mhz = std::strtol(argv[2], nullptr, 10);
+            if (mhz < 2 || mhz > 40) {
+                printf("Invalid pclk_mhz (2..40)\n");
+                return 1;
+            }
+            spec.pclk_hz = static_cast<uint32_t>(mhz) * 1000000U;
+            uint32_t max_on_ns = (spec.line_period_ns() > (spec.ckv_delay_ns + 1500U))
+                                     ? (spec.line_period_ns() - spec.ckv_delay_ns - 1500U)
+                                     : 1000U;
+            if (spec.ckv_on_ns > max_on_ns) {
+                spec.ckv_on_ns = max_on_ns;
+            }
+        }
+        if (argc >= 4) {
+            if (std::strcmp(argv[3], "lsb") == 0) {
+                spec.pixel_msb_first = false;
+            } else if (std::strcmp(argv[3], "msb") == 0) {
+                spec.pixel_msb_first = true;
+            } else {
+                printf("Invalid pixel order: %s (use msb|lsb)\n", argv[3]);
+                return 1;
+            }
+        }
+        if (argc >= 5) {
+            if (std::strcmp(argv[4], "jp1") == 0) {
+                use_jp1 = true;
+            } else if (std::strcmp(argv[4], "direct") == 0) {
+                use_jp1 = false;
+            } else {
+                printf("Invalid sync mode: %s (use direct|jp1)\n", argv[4]);
+                return 1;
+            }
+        }
+
+        if (fb->is_initialized()) {
+            fb->deinit();
+        }
+        esp_err_t ret = fb->init(spec, use_jp1);
+        if (ret != ESP_OK) {
+            printf("epd init failed: 0x%x %s\n", ret, esp_err_to_name(ret));
+            return 1;
+        }
+        fb->print_info();
+        return 0;
+    }
+
+    if (std::strcmp(argv[1], "deinit") == 0) {
+        fb->deinit();
+        printf("epd_fb deinitialized; all EPD pins restored LOW\n");
+        return 0;
+    }
+
+    if (std::strcmp(argv[1], "info") == 0) {
+        fb->print_info();
+        return 0;
+    }
+
+    if (!fb->is_initialized()) {
+        esp_err_t ret = fb->init(PANEL_1024X758_8BIT, false);
+        if (ret != ESP_OK) {
+            printf("epd auto-init failed: 0x%x %s\n", ret, esp_err_to_name(ret));
+            return 1;
+        }
+    }
+
+    if (std::strcmp(argv[1], "clear") == 0) {
+        bool dry = (argc >= 3 && std::strcmp(argv[2], "dry") == 0);
+        epd_fb::refresh_stats_t st = {};
+        esp_err_t ret = fb->clear_panel(dry, &st);
+        if (ret != ESP_OK) {
+            printf("epd clear failed: 0x%x %s\n", ret, esp_err_to_name(ret));
+            return 1;
+        }
+        printf("epd clear%s done: %u phases @ %d C in %.2f ms (diff=%lu us, scan=%.2f ms, stalls=%lu, underrun=%lu)\n",
+               dry ? " (dry)" : "", st.phases, static_cast<int>(st.temp_c),
+               static_cast<double>(st.total_us) / 1000.0, (unsigned long)st.diff_us,
+               static_cast<double>(st.scan_us) / 1000.0, (unsigned long)st.ring_stalls,
+               (unsigned long)st.dma_underruns);
+        return 0;
+    }
+
+    if (std::strcmp(argv[1], "demo") == 0) {
+        if (argc < 3) {
+            printf("Usage: epd demo <checker [tile] | ramp | bars | card | solid <0..15> | rect <x> <y> <w> <h> <0..15>>\n");
+            return 1;
+        }
+        if (std::strcmp(argv[2], "checker") == 0) {
+            uint16_t tile = 32;
+            if (argc >= 4) {
+                long parsed = std::strtol(argv[3], nullptr, 10);
+                if (parsed > 0 && parsed <= 512) {
+                    tile = static_cast<uint16_t>(parsed);
+                }
+            }
+            fb->draw_checkerboard(tile);
+            printf("Drew checkerboard (tile=%u px)\n", tile);
+            return 0;
+        }
+        if (std::strcmp(argv[2], "ramp") == 0) {
+            fb->draw_gray_ramp();
+            printf("Drew 16-level gray ramp\n");
+            return 0;
+        }
+        if (std::strcmp(argv[2], "bars") == 0) {
+            fb->draw_bars();
+            printf("Drew 8 horizontal B/W bars\n");
+            return 0;
+        }
+        if (std::strcmp(argv[2], "card") == 0) {
+            fb->draw_test_card();
+            printf("Drew test card\n");
+            return 0;
+        }
+        if (std::strcmp(argv[2], "solid") == 0 && argc >= 4) {
+            long g = std::strtol(argv[3], nullptr, 10);
+            if (g < 0 || g > 15) {
+                printf("Invalid gray level (0..15)\n");
+                return 1;
+            }
+            fb->clear(static_cast<uint8_t>(g));
+            printf("Filled framebuffer with gray=%ld\n", g);
+            return 0;
+        }
+        if (std::strcmp(argv[2], "rect") == 0 && argc >= 8) {
+            uint16_t x = static_cast<uint16_t>(std::strtol(argv[3], nullptr, 10));
+            uint16_t y = static_cast<uint16_t>(std::strtol(argv[4], nullptr, 10));
+            uint16_t w = static_cast<uint16_t>(std::strtol(argv[5], nullptr, 10));
+            uint16_t h = static_cast<uint16_t>(std::strtol(argv[6], nullptr, 10));
+            uint8_t g = static_cast<uint8_t>(std::strtol(argv[7], nullptr, 10) & 0x0F);
+            fb->fill_rect(x, y, w, h, g);
+            printf("Filled rect (%u,%u %ux%u) gray=%u\n", x, y, w, h, g);
+            return 0;
+        }
+        printf("Unknown demo subcommand: %s\n", argv[2]);
+        return 1;
+    }
+
+    if (std::strcmp(argv[1], "refresh") == 0) {
+        if (argc < 3) {
+            printf("Usage: epd refresh <init|du|gc16|gl16|a2|du4|raw <idx>> [dry]\n");
+            return 1;
+        }
+        epd_fb::refresh_stats_t st = {};
+        esp_err_t ret = ESP_OK;
+        bool dry = false;
+
+        if (std::strcmp(argv[2], "raw") == 0) {
+            if (argc < 4) {
+                printf("Usage: epd refresh raw <idx> [dry]\n");
+                return 1;
+            }
+            long idx = std::strtol(argv[3], nullptr, 10);
+            dry = (argc >= 5 && std::strcmp(argv[4], "dry") == 0);
+            if (idx < 0 || idx > 255) {
+                printf("Invalid raw mode index\n");
+                return 1;
+            }
+            ret = fb->refresh_raw_mode(static_cast<uint8_t>(idx), dry, &st);
+        } else {
+            epd_waveform::mode_t mode = epd_waveform::mode_t::GC16;
+            if (std::strcmp(argv[2], "init") == 0) {
+                mode = epd_waveform::mode_t::INIT;
+            } else if (std::strcmp(argv[2], "du") == 0) {
+                mode = epd_waveform::mode_t::DU;
+            } else if (std::strcmp(argv[2], "gc16") == 0) {
+                mode = epd_waveform::mode_t::GC16;
+            } else if (std::strcmp(argv[2], "gl16") == 0) {
+                mode = epd_waveform::mode_t::GL16;
+            } else if (std::strcmp(argv[2], "a2") == 0) {
+                mode = epd_waveform::mode_t::A2;
+            } else if (std::strcmp(argv[2], "du4") == 0) {
+                mode = epd_waveform::mode_t::DU4;
+            } else {
+                printf("Unknown mode: %s\n", argv[2]);
+                return 1;
+            }
+            dry = (argc >= 4 && std::strcmp(argv[3], "dry") == 0);
+            ret = fb->refresh(mode, dry, &st);
+        }
+
+        if (ret != ESP_OK) {
+            printf("epd refresh failed: 0x%x %s\n", ret, esp_err_to_name(ret));
+            return 1;
+        }
+        double fps = (st.scan_us > 0) ? (static_cast<double>(st.phases) * 1000000.0 / static_cast<double>(st.scan_us)) : 0.0;
+        printf("epd refresh%s done: %u phases @ %d C in %.2f ms (diff=%lu us, dec=%lu us, scan=%.2f ms = %.1f FPS, stalls=%lu, underrun=%lu)\n",
+               dry ? " (dry)" : "", st.phases, static_cast<int>(st.temp_c),
+               static_cast<double>(st.total_us) / 1000.0, (unsigned long)st.diff_us,
+               (unsigned long)st.decode_us, static_cast<double>(st.scan_us) / 1000.0, fps,
+               (unsigned long)st.ring_stalls, (unsigned long)st.dma_underruns);
+        return 0;
+    }
+
+    printf("Unknown epd subcommand: %s\n", argv[1]);
+    return 1;
+}
+
+int bringup_cli::run_wf(int argc, char **argv)
+{
+    auto *fb = epd_fb::instance();
+    if (argc < 2 || std::strcmp(argv[1], "info") == 0) {
+        if (!fb->is_initialized()) {
+            printf("epd_fb not initialized (run 'epd init' first)\n");
+            return 0;
+        }
+        fb->waveform().print_info();
+        return 0;
+    }
+
+    if (!fb->is_initialized()) {
+        esp_err_t ret = fb->init(PANEL_1024X758_8BIT, false);
+        if (ret != ESP_OK) {
+            printf("epd auto-init failed: 0x%x %s\n", ret, esp_err_to_name(ret));
+            return 1;
+        }
+    }
+
+    if (std::strcmp(argv[1], "load") == 0 && argc >= 3) {
+        auto *bsp = softcon_bsp::instance();
+        if (std::strncmp(argv[2], "/sdcard/", 8) == 0 && !bsp->sd_is_mounted()) {
+            esp_err_t mret = bsp->sd_mount();
+            if (mret != ESP_OK) {
+                printf("SD mount failed: 0x%x %s\n", mret, esp_err_to_name(mret));
+                return 1;
+            }
+        }
+        esp_err_t ret = fb->waveform().load_wbf_file(argv[2]);
+        if (ret != ESP_OK) {
+            printf("wf load '%s' failed: 0x%x %s\n", argv[2], ret, esp_err_to_name(ret));
+            return 1;
+        }
+        fb->waveform().print_info();
+        return 0;
+    }
+
+    if (std::strcmp(argv[1], "unload") == 0) {
+        fb->waveform().unload_wbf();
+        printf("WBF unloaded; built-in fallback active\n");
+        return 0;
+    }
+
+    if (std::strcmp(argv[1], "verify") == 0) {
+        int64_t t0 = esp_timer_get_time();
+        esp_err_t ret = fb->waveform().verify_all_tables();
+        int64_t dt = esp_timer_get_time() - t0;
+        printf("wf verify: %s (%.2f ms)\n", esp_err_to_name(ret), static_cast<double>(dt) / 1000.0);
+        return ret == ESP_OK ? 0 : 1;
+    }
+
+    printf("Usage: wf <info | load <path> | unload | verify>\n");
+    return 1;
 }
 
 int bringup_cli::run_reboot()
@@ -776,6 +1113,16 @@ int bringup_cli::cmd_bus_stop(int argc, char **argv)
 int bringup_cli::cmd_pin_id(int argc, char **argv)
 {
     return instance()->run_pin_id(argc, argv);
+}
+
+int bringup_cli::cmd_epd(int argc, char **argv)
+{
+    return instance()->run_epd(argc, argv);
+}
+
+int bringup_cli::cmd_wf(int argc, char **argv)
+{
+    return instance()->run_wf(argc, argv);
 }
 
 int bringup_cli::cmd_reboot(int argc, char **argv)

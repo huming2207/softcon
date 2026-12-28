@@ -253,8 +253,8 @@ Key design details in `soft_epd`:
   - Primary sync path: enable input on `IO39` (`LEH`) and route via GPIO Matrix to MCPWM sync (zero jumper).
   - Hardware fallback: route `HSYNC` to `IO49/CKV_LB`, bridge `JP1`, and take MCPWM sync on `IO50/SYNC_LB`.
 - **>1024-line panel support**:
-  - Native `LCD_CAM` `VSYNC` works cleanly up to `v_total <= 1024` (covers 758-line panels).
-  - For future >1024-line 16-bit panels (panels larger than 1024 lines), `soft_epd` switches `SPV` generation to `PARLIO TX` clocked externally by `HSYNC` (avoiding ESP32-S31's >1024-line double-VSYNC hardware behavior).
+  - Native `LCD_CAM` `VSYNC` works cleanly up to `v_total <= 1024` (covers 758-line and 825-line panels).
+  - Above 1024 lines, ESP32-S31's `LCD_VSYNC` output comparator wraps at 1024 lines even though `lcd_vt_height` is 16-bit; `soft_epd` automatically switches `SPV` (`IO44`) to a 1-bit `PARLIO TX` unit clocked externally by `LEH` (`IO39`), verified on 16-bit panels larger than 1024 lines.
 - **All DMA buffers & task stacks** allocated once in `soft_epd::init()` and freed in `soft_epd::deinit()`.
 
 #### `components/epd_waveform`

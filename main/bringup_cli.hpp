@@ -39,6 +39,8 @@ private:
     int run_bus_test(int argc, char **argv);
     int run_bus_stop();
     int run_pin_id(int argc, char **argv);
+    int run_epd(int argc, char **argv);
+    int run_wf(int argc, char **argv);
     int run_reboot();
 
     static int cmd_sysinfo(int argc, char **argv);
@@ -53,6 +55,8 @@ private:
     static int cmd_bus_test(int argc, char **argv);
     static int cmd_bus_stop(int argc, char **argv);
     static int cmd_pin_id(int argc, char **argv);
+    static int cmd_epd(int argc, char **argv);
+    static int cmd_wf(int argc, char **argv);
     static int cmd_reboot(int argc, char **argv);
 
 private:

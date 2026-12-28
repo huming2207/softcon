@@ -3,6 +3,7 @@
 
 #include <driver/gpio.h>
 #include <esp_attr.h>
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_rom_gpio.h>
 #include <esp_rom_sys.h>
@@ -129,9 +130,59 @@ esp_err_t epd_gate_sync::init(const panel_spec_t &spec, bool use_jp1_loopback)
         return ret;
     }
 
+    // LCD_CAM VSYNC comparator wraps at 1024 lines on ESP32-S31; drive SPV via LEH-clocked PARLIO TX above 1024 lines.
+    parlio_spv_mode = (spec.v_total_lines() > NATIVE_VSYNC_MAX_LINES);
+    if (parlio_spv_mode) {
+        if (spec.vsync_pulse_width == 0 || spec.vsync_pulse_width >= SPV_TRANSFER_BITS) {
+            deinit();
+            return ESP_ERR_INVALID_ARG;
+        }
+        spv_buf = static_cast<uint32_t *>(
+            heap_caps_aligned_calloc(64, 1, sizeof(uint32_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
+        if (spv_buf == nullptr) {
+            deinit();
+            return ESP_ERR_NO_MEM;
+        }
+        const uint32_t active_mask = (1U << spec.vsync_pulse_width) - 1U;
+        *spv_buf = spec.spv_idle_low ? active_mask : ~active_mask;
+        spv_tx_cfg = {};
+        spv_tx_cfg.idle_value = spec.spv_idle_low ? 0U : 1U;
+
+        const uint32_t line_freq_hz = (line_ns > 0) ? static_cast<uint32_t>(1000000000ULL / line_ns) : 50000U;
+        parlio_tx_unit_config_t tx_cfg = {};
+        tx_cfg.clk_src = PARLIO_CLK_SRC_EXTERNAL;
+        tx_cfg.clk_in_gpio_num = sync_gpio;
+        tx_cfg.input_clk_src_freq_hz = line_freq_hz;
+        tx_cfg.output_clk_freq_hz = line_freq_hz;
+        tx_cfg.data_width = 1;
+        for (size_t i = 0; i < PARLIO_TX_UNIT_MAX_DATA_WIDTH; i++) {
+            tx_cfg.data_gpio_nums[i] = GPIO_NUM_NC;
+        }
+        tx_cfg.data_gpio_nums[0] = softcon_pins::EPD_SPV;
+        tx_cfg.clk_out_gpio_num = GPIO_NUM_NC;
+        tx_cfg.valid_gpio_num = GPIO_NUM_NC;
+        tx_cfg.trans_queue_depth = 2;
+        tx_cfg.max_transfer_size = sizeof(uint32_t);
+        tx_cfg.dma_burst_size = 32;
+        tx_cfg.shift_edge = PARLIO_SHIFT_EDGE_POS;
+        tx_cfg.bit_pack_order = PARLIO_BIT_PACK_ORDER_LSB;
+
+        ret = parlio_new_tx_unit(&tx_cfg, &spv_tx);
+        if (ret == ESP_OK) {
+            ret = parlio_tx_unit_enable(spv_tx);
+            spv_tx_enabled = (ret == ESP_OK);
+        }
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "PARLIO SPV init failed: 0x%x %s", ret, esp_err_to_name(ret));
+            deinit();
+            return ret;
+        }
+    }
+
     initialized = true;
-    ESP_LOGI(TAG, "Gate sync ready (sync=IO%d%s, CKV delay=%lu ns, on=%lu ns)",
+    ESP_LOGI(TAG, "Gate sync ready (sync=IO%d%s, SPV=%s, CKV delay=%lu ns, on=%lu ns)",
              (int)sync_gpio, loopback_mode ? " JP1" : " direct",
+             parlio_spv_mode ? "PARLIO" : "LCD_VSYNC",
              (unsigned long)actual_delay_ns, (unsigned long)actual_on_ns);
     return ESP_OK;
 }
@@ -139,6 +190,20 @@ esp_err_t epd_gate_sync::init(const panel_spec_t &spec, bool use_jp1_loopback)
 esp_err_t epd_gate_sync::deinit()
 {
     set_oe(false, false);
+
+    if (spv_tx != nullptr) {
+        if (spv_tx_enabled) {
+            parlio_tx_unit_disable(spv_tx);
+            spv_tx_enabled = false;
+        }
+        parlio_del_tx_unit(spv_tx);
+        spv_tx = nullptr;
+    }
+    if (spv_buf != nullptr) {
+        heap_caps_free(spv_buf);
+        spv_buf = nullptr;
+    }
+    parlio_spv_mode = false;
 
     if (gen_ckv != nullptr) {
         mcpwm_generator_set_force_level(gen_ckv, 0, true);
@@ -153,6 +218,20 @@ esp_err_t epd_gate_sync::deinit()
         mcpwm_del_sync_src(sync_src);
         sync_src = nullptr;
     }
+    if (spv_tx != nullptr) {
+        if (spv_tx_enabled) {
+            parlio_tx_unit_disable(spv_tx);
+            spv_tx_enabled = false;
+        }
+        parlio_del_tx_unit(spv_tx);
+        spv_tx = nullptr;
+    }
+    if (spv_buf != nullptr) {
+        heap_caps_free(spv_buf);
+        spv_buf = nullptr;
+    }
+    parlio_spv_mode = false;
+
     if (gen_ckv != nullptr) {
         mcpwm_del_generator(gen_ckv);
         gen_ckv = nullptr;
@@ -191,8 +270,20 @@ void IRAM_ATTR epd_gate_sync::set_oe(bool oeh, bool oev)
     gpio_ll_set_level(&GPIO, softcon_pins::EPD_OEV, oev ? 1 : 0);
 }
 
-void epd_gate_sync::arm_frame(bool drive_oe)
+esp_err_t epd_gate_sync::arm_frame(bool drive_oe)
 {
+    if (spv_tx != nullptr) {
+        esp_err_t ret = parlio_tx_unit_wait_all_done(spv_tx, 5);
+        if (ret != ESP_OK) {
+            parlio_tx_unit_disable(spv_tx);
+            parlio_tx_unit_enable(spv_tx);
+        }
+        ret = parlio_tx_unit_transmit(spv_tx, spv_buf, SPV_TRANSFER_BITS, &spv_tx_cfg);
+        if (ret != ESP_OK) {
+            return ret;
+        }
+    }
+
     mcpwm_dev_t *hw = MCPWM_LL_GET_HW(MCPWM_GROUP_ID);
 
     // Park counter past cmpr_fall so CKV stays LOW until the first LEH edge syncs it to 0.
@@ -207,6 +298,7 @@ void epd_gate_sync::arm_frame(bool drive_oe)
     if (drive_oe) {
         set_oe(true, true);
     }
+    return ESP_OK;
 }
 
 void IRAM_ATTR epd_gate_sync::disarm_frame_from_isr()

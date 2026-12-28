@@ -7,6 +7,7 @@ idf_component_register(
     REQUIRES
         "softcon_bsp"
         "esp_driver_mcpwm"
+        "esp_driver_parlio"
         "esp_driver_gpio"
         "esp_driver_dma"
         "esp_hal_lcd"

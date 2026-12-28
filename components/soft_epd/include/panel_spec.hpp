@@ -21,6 +21,7 @@ struct panel_spec_t {
     bool spv_idle_low;
     bool sph_idle_high;
     bool ckh_active_neg;
+    bool pixel_msb_first;
 
     uint32_t ckv_delay_ns;
     uint32_t ckv_on_ns;
@@ -68,6 +69,51 @@ inline constexpr panel_spec_t PANEL_1024X758_8BIT = {
     .spv_idle_low = false,
     .sph_idle_high = true,
     .ckh_active_neg = false,
+    .pixel_msb_first = true,
     .ckv_delay_ns = 500,
     .ckv_on_ns = 12000,
+};
+
+// Timing profile for 9.7" 1200x825 8-bit panel.
+inline constexpr panel_spec_t PANEL_1200X825_8BIT = {
+    .name = "1200x825_8bit",
+    .width = 1200,
+    .height = 825,
+    .bus_width = 8,
+    .pclk_hz = 20000000,
+    .hsync_pulse_width = 4,
+    .hsync_back_porch = 8,
+    .hsync_front_porch = 10,
+    .vsync_pulse_width = 1,
+    .vsync_back_porch = 4,
+    .vsync_front_porch = 4,
+    .leh_idle_low = true,
+    .spv_idle_low = false,
+    .sph_idle_high = true,
+    .ckh_active_neg = false,
+    .pixel_msb_first = true,
+    .ckv_delay_ns = 500,
+    .ckv_on_ns = 12000,
+};
+
+// Generic timing profile for 16-bit >1024-line panel (1600x1200, PARLIO TX SPV).
+inline constexpr panel_spec_t PANEL_1600X1200_16BIT = {
+    .name = "1600x1200_16bit",
+    .width = 1600,
+    .height = 1200,
+    .bus_width = 16,
+    .pclk_hz = 20000000,
+    .hsync_pulse_width = 8,
+    .hsync_back_porch = 12,
+    .hsync_front_porch = 12,
+    .vsync_pulse_width = 1,
+    .vsync_back_porch = 4,
+    .vsync_front_porch = 4,
+    .leh_idle_low = true,
+    .spv_idle_low = false,
+    .sph_idle_high = true,
+    .ckh_active_neg = false,
+    .pixel_msb_first = true,
+    .ckv_delay_ns = 500,
+    .ckv_on_ns = 8000,
 };

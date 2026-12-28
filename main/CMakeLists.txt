@@ -7,6 +7,8 @@ idf_component_register(
     PRIV_REQUIRES
         "softcon_bsp"
         "soft_epd"
+        "epd_waveform"
+        "epd_fb"
         "console"
         "esp_psram"
         "esp_timer"

@@ -2,7 +2,19 @@
 
 Software-defined E-Paper Timing Controller (TCON) on ESP32-S31
 
-Experimental project, contains vibe-coded content, do not use it for production.
+Experimental project, 100% AI slop at this stage. DO NOT use it for production.
+
+## Current state
+
+- **M1–M2 (Board bring-up & PMIC)**: Verified on Rev 1 silicon — 320 MHz boot, 16 MB QIO flash, 16 MB 250 MHz DDR OCT PSRAM (`psram_test` PASS, up to 130 MB/s single-core PIE / 188 MB/s dual-core sequential read), external `XTAL32K` locked (~32768 Hz), I2C `FP9931` (`0x18`) + adaptor `TMP75A` (`0x48`) over Type A FFC, and `pmic on/off` HV rails verified by multimeter.
+- **M3 (Parallel bus & gate sync, logic-analyzer verified with HV OFF)**:
+  - Direct `LCD_CAM` + `AXI_GDMA` HAL/LL driver in `soft_epd` with zero-jumper hardware `LEH -> CKV` (`IO39 -> MCPWM`) sync.
+  - **8-bit bus (`1024x758`, native `LCD_VSYNC`)**: Bit-exact from 8 to 32 MHz (up to **148.4 FPS**, 0 byte errors, 0 underruns).
+  - **16-bit bus + `>1024`-line `PARLIO TX` `SPV` (larger panels >1024 lines)**: Automatically routes `SPV` through a `LEH`-clocked 1-bit `PARLIO TX` unit above 1024 lines to bypass ESP32-S31's 1024-line `LCD_VSYNC` wrap. Verified bit-exact across all 24 probed pins (`D0..D15` + `CKH..SPV`) up to **32 MHz** (and **40 MHz** bus sweep), 0 errors, 0 underruns.
+- **M4 (Waveform + framebuffer pipeline, dry-run verified with HV OFF)**:
+  - `epd_waveform`: Pre-allocated PSRAM streaming `.wbf` parser (4-bit and 5-bit LUTs, checksum validation, mode mapping) + built-in fallback modes.
+  - `epd_fb`: Dual-core even/odd scanline encoder with Core 1 PIE SIMD (`esp.vzip.8`) full-frame `build_diff_buffer()` (2.2x faster than single-core scalar), 4bpp `curr_only` fast path, dirty-row tracking, and MSB/LSB bit-order selection. Verified bit-exact on SLogic32 across `1024x758` 8-bit (`87–115 FPS`, `diff=11.8 ms`), `1200x825` 8-bit (`70–74 FPS`, `diff=17.3 ms`), and 16-bit panels larger than 1024 lines (0 byte errors, 0 memory leaks).
+- **Pending hardware checks**: `sd_test` with a MicroSD card inserted, `border` HV probe (`J2.38`), and optical panel first light with HV ON.
 
 ## Hardware Overview
 
@@ -34,12 +46,10 @@ softcon/
 │   └── bringup_cli.{hpp,cpp}      # Interactive esp_console bring-up shell
 └── components/
     ├── softcon_bsp/               # Pin map, FP9931, TMP75A, BORDER, HV watchdog, SDMMC
-    └── soft_epd/                  # Direct LCD_CAM + AXI_GDMA parallel bus and MCPWM LEH-synced CKV engine
+    ├── soft_epd/                  # Direct LCD_CAM + AXI_GDMA 8/16-bit bus, MCPWM CKV, PARLIO SPV (>1024 lines)
+    ├── epd_waveform/              # Built-in fallback modes + streaming .wbf RAM parser
+    └── epd_fb/                    # PSRAM 4bpp framebuffers, dual-core + Core 1 PIE encoder, dirty-row tracking
 ```
-
-Planned next components:
-- `components/epd_waveform/` — waveform phase tables and `.wbf` RAM decoder
-- `components/epd_fb/` — PSRAM 4bpp framebuffers, dirty-rect tracking, and 2bpp scanline encoder
 
 ## Build & Flash
 
@@ -48,7 +58,7 @@ Requires **ESP-IDF v6.1+** with `esp32s31` support.
 ```bash
 idf.py --preview set-target esp32s31   # first time only
 idf.py build
-idf.py -p <PORT> flash monitor
+idf.py -p <PORT> -b 1000000 flash monitor
 ```
 
 The default console is **UART0 on `J1`** (`IO58`/`IO59`, 115200 baud), with secondary log output on **`J2` USB Serial/JTAG** (`IO33`/`IO34`).
@@ -66,19 +76,17 @@ The default console is **UART0 on `J1`** (`IO58`/`IO59`, 115200 baud), with seco
 | `pmic <on [vcom_mv] [wdog_s] \| off \| vcom <mv> \| vpos <hex> \| status>` | Control `FP9931` rails and dump registers (HV safety watchdog defaults to 30 s) |
 | `border <float\|vpos\|vneg>` | Set `BORDER` driver output (`J3.38`) |
 | `bus_info` | Print `soft_epd` timing parameters and frame/ISR counters |
-| `bus_test <walk1\|checker\|line\|solid> [frames] [pclk_mhz] [direct\|jp1]` | Run parallel bus test patterns with **HV-off interlock** for logic-analyzer verification |
-| `bus_stop` | Deinit `soft_epd` and restore EPD pins safe LOW |
-| `pin_id [ctrl\|data\|all] [repeats]` | Pulse each EPD pin with a unique pulse count for logic-analyzer channel mapping (HV-off interlock) |
+| `bus_test <walk1\|checker\|line\|solid> [frames] [pclk_mhz] [direct\|jp1] [1024x758\|1200x825\|1600x1200]` | Run 8-bit or 16-bit parallel bus patterns with **HV-off interlock** for logic-analyzer verification |
+| `bus_stop` | Deinit `soft_epd` / `epd_fb` and restore EPD pins safe LOW |
+| `pin_id [ctrl\|data\|high\|all] [repeats]` | Pulse each EPD pin with a unique pulse count for logic-analyzer channel mapping (HV-off interlock) |
+| `epd <init [pclk] [msb\|lsb] [direct\|jp1] [profile] \| deinit \| info \| clear [dry] \| demo ... \| refresh <mode> [dry]>` | Manage `epd_fb`, draw test patterns, and run full/partial refreshes (use `dry` with HV off) |
+| `wf <info \| load <path> \| unload \| verify>` | Inspect, load from SD/flash, verify, or unload a `.wbf` waveform table |
 | `reboot` | Restart the SoC |
 
 ## Status & Documentation
 
 - Architecture & roadmap: [doc/bringup_and_architecture_plan.md](doc/bringup_and_architecture_plan.md)
-- Verified hardware results & pending checks: [doc/bringup_status.md](doc/bringup_status.md)
-
-**Verified on hardware (M1-M3)**: 320 MHz boot, 16 MB flash/PSRAM (`psram_test` PASS: 113.7 MB/s write, 85.6 MB/s read), `XTAL32K` locked (~32768 Hz), `FP9931` (`0x18`) + `TMP75A` (`0x48`) over Type A FFC, `pmic on/off` + HV rails good, and M3 parallel bus + direct `IO39` `LEH -> CKV` sync verified bit-exact on a logic analyzer from 8 to 32 MHz (up to 148.4 FPS, 0 byte errors, 0 underruns).
-
-**Next up**: `sd_test` (with card inserted), `border` HV probe (`J2.38`), then M4 (`epd_waveform`, `epd_fb`, panel first light).
+- Detailed bench verification log: [doc/bringup_status.md](doc/bringup_status.md)
 
 ## License
 

@@ -1,0 +1,16 @@
+idf_component_register(
+    SRCS
+        "epd_fb.cpp"
+        "epd_pie_kernels.S"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        "softcon_bsp"
+        "soft_epd"
+        "epd_waveform"
+        "esp_timer"
+        "freertos"
+    PRIV_REQUIRES
+        "heap"
+        "log"
+)

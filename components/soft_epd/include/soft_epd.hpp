@@ -50,6 +50,8 @@ public:
     esp_err_t init(const panel_spec_t &panel_spec, bool use_jp1_loopback = false);
     esp_err_t deinit();
 
+    esp_err_t start_frame(line_fill_cb_t fill_cb, void *cb_ctx, bool drive_oe = true);
+    esp_err_t wait_frame(uint32_t timeout_ms = 200);
     esp_err_t send_frame(line_fill_cb_t fill_cb, void *cb_ctx, bool drive_oe = true, uint32_t timeout_ms = 200);
     esp_err_t run_bus_test(test_pattern pattern, uint32_t frames, bool drive_oe = true);
     void print_info() const;
@@ -60,7 +62,7 @@ public:
     bus_stats_t get_stats() const { return stats; }
 
 private:
-    uint16_t choose_bb_lines(uint16_t height) const;
+    uint16_t choose_bb_lines(uint16_t height, uint16_t bytes_per_line) const;
     esp_err_t init_dma();
     esp_err_t init_lcd();
     void configure_gpios() const;
@@ -96,13 +98,14 @@ private:
     volatile bool frame_active = false;
     volatile uint32_t frame_lines_filled = 0;
     volatile uint8_t bb_next_fill = 0;
+    int64_t frame_start_us = 0;
     bus_stats_t stats = {};
     test_pattern active_pattern = test_pattern::WALK1;
 
 private:
     static const constexpr char TAG[] = "soft_epd";
     static const constexpr uint16_t MAX_BB_LINES = 8;
-    static const constexpr uint32_t MAX_NATIVE_VSYNC_LINES = 1024;
+    static const constexpr uint32_t MAX_NATIVE_VSYNC_LINES = 65535;
     static const constexpr size_t DMA_BURST_BYTES = 64;
     static const constexpr size_t DMA_DESC_ALIGN = 8;
     static const constexpr size_t DMA_DESC_MAX_BYTES = 4092;

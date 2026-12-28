@@ -22,10 +22,10 @@
 #include <soc/gpio_sig_map.h>
 #include <soc/lcd_cam_struct.h>
 
-uint16_t soft_epd::choose_bb_lines(uint16_t height) const
+uint16_t soft_epd::choose_bb_lines(uint16_t height, uint16_t bytes_per_line) const
 {
     for (uint16_t lines = MAX_BB_LINES; lines >= 1; lines--) {
-        if ((height % lines) == 0) {
+        if ((height % lines) == 0 && (static_cast<size_t>(lines) * bytes_per_line) <= DMA_DESC_MAX_BYTES) {
             return lines;
         }
     }
@@ -195,8 +195,10 @@ void soft_epd::configure_gpios() const
     esp_rom_gpio_connect_out_signal(softcon_pins::EPD_LEH, sigs.hsync_sig, false, false);
     gpio_ll_output_enable(&GPIO, softcon_pins::EPD_LEH);
 
-    esp_rom_gpio_connect_out_signal(softcon_pins::EPD_SPV, sigs.vsync_sig, false, false);
-    gpio_ll_output_enable(&GPIO, softcon_pins::EPD_SPV);
+    if (spec.v_total_lines() <= 1024U) {
+        esp_rom_gpio_connect_out_signal(softcon_pins::EPD_SPV, sigs.vsync_sig, false, false);
+        gpio_ll_output_enable(&GPIO, softcon_pins::EPD_SPV);
+    }
 
     esp_rom_gpio_connect_out_signal(softcon_pins::EPD_SPH, sigs.de_sig, false, false);
     gpio_ll_output_enable(&GPIO, softcon_pins::EPD_SPH);
@@ -234,7 +236,8 @@ esp_err_t soft_epd::init(const panel_spec_t &panel_spec, bool use_jp1_loopback)
         ESP_LOGE(TAG, "Unsupported bus width: %u", panel_spec.bus_width);
         return ESP_ERR_INVALID_ARG;
     }
-    if ((panel_spec.width % 4) != 0 || panel_spec.height == 0) {
+    const uint16_t px_per_clk = static_cast<uint16_t>(panel_spec.bus_width / 2U);
+    if ((panel_spec.width % px_per_clk) != 0 || panel_spec.height == 0) {
         return ESP_ERR_INVALID_ARG;
     }
     if (panel_spec.v_total_lines() > MAX_NATIVE_VSYNC_LINES) {
@@ -244,7 +247,7 @@ esp_err_t soft_epd::init(const panel_spec_t &panel_spec, bool use_jp1_loopback)
     }
 
     spec = panel_spec;
-    bb_lines = choose_bb_lines(spec.height);
+    bb_lines = choose_bb_lines(spec.height, spec.bytes_per_line());
     stats = {};
 
     frame_sem = xSemaphoreCreateBinary();
@@ -346,7 +349,7 @@ esp_err_t soft_epd::deinit()
     return ESP_OK;
 }
 
-esp_err_t soft_epd::send_frame(line_fill_cb_t fill_cb, void *cb_ctx, bool drive_oe, uint32_t timeout_ms)
+esp_err_t soft_epd::start_frame(line_fill_cb_t fill_cb, void *cb_ctx, bool drive_oe)
 {
     if (!initialized) {
         return ESP_ERR_INVALID_STATE;
@@ -367,10 +370,14 @@ esp_err_t soft_epd::send_frame(line_fill_cb_t fill_cb, void *cb_ctx, bool drive_
     fill_bounce_buf_iram(bb_buf[0]);
     fill_bounce_buf_iram(bb_buf[1]);
 
-    int64_t t0 = esp_timer_get_time();
-    gate_sync.arm_frame(drive_oe);
+    frame_start_us = esp_timer_get_time();
+    esp_err_t ret = gate_sync.arm_frame(drive_oe);
+    if (ret != ESP_OK) {
+        frame_active = false;
+        return ret;
+    }
 
-    esp_err_t ret = gdma_start(dma_chan, gdma_link_get_head_addr(dma_bb_link));
+    ret = gdma_start(dma_chan, gdma_link_get_head_addr(dma_bb_link));
     if (ret != ESP_OK) {
         gate_sync.disarm_frame_from_isr();
         frame_active = false;
@@ -378,6 +385,14 @@ esp_err_t soft_epd::send_frame(line_fill_cb_t fill_cb, void *cb_ctx, bool drive_
     }
     esp_rom_delay_us(1);
     lcd_ll_start(lcd_hal.dev);
+    return ESP_OK;
+}
+
+esp_err_t soft_epd::wait_frame(uint32_t timeout_ms)
+{
+    if (!initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
 
     if (xSemaphoreTake(frame_sem, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
         gate_sync.disarm_frame_from_isr();
@@ -387,9 +402,18 @@ esp_err_t soft_epd::send_frame(line_fill_cb_t fill_cb, void *cb_ctx, bool drive_
         return ESP_ERR_TIMEOUT;
     }
 
-    stats.last_frame_us = static_cast<uint32_t>(esp_timer_get_time() - t0);
+    stats.last_frame_us = static_cast<uint32_t>(esp_timer_get_time() - frame_start_us);
     stats.frames_sent++;
     return ESP_OK;
+}
+
+esp_err_t soft_epd::send_frame(line_fill_cb_t fill_cb, void *cb_ctx, bool drive_oe, uint32_t timeout_ms)
+{
+    esp_err_t ret = start_frame(fill_cb, cb_ctx, drive_oe);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    return wait_frame(timeout_ms);
 }
 
 esp_err_t soft_epd::run_bus_test(test_pattern pattern, uint32_t frames, bool drive_oe)
@@ -445,8 +469,9 @@ void soft_epd::print_info() const
            spec.height, spec.vsync_pulse_width, spec.vsync_back_porch, spec.vsync_front_porch,
            (unsigned long)spec.v_total_lines(), frame_ms);
     printf("Bounce buf:  %u lines (%u bytes x2 in internal SRAM)\n", bb_lines, (unsigned)bb_size_bytes);
-    printf("CKV sync:    %s (delay=%lu ns, on=%lu ns)\n",
+    printf("CKV/SPV:     %s, SPV=%s (CKV delay=%lu ns, on=%lu ns)\n",
            gate_sync.is_loopback_mode() ? "JP1 loopback (IO49->IO50)" : "direct IO39 (LEH)",
+           gate_sync.is_parlio_spv() ? "PARLIO TX" : "LCD_VSYNC",
            (unsigned long)gate_sync.get_ckv_delay_ns(), (unsigned long)gate_sync.get_ckv_on_ns());
     printf("Stats:       frames=%lu, last=%lu us, bb_isr=%lu, vsync=%lu, underrun=%lu\n",
            (unsigned long)stats.frames_sent, (unsigned long)stats.last_frame_us,
