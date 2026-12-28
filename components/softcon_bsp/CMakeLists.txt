@@ -1,0 +1,17 @@
+idf_component_register(
+    SRCS
+        "fp9931_drv.cpp"
+        "tmp75_drv.cpp"
+        "softcon_bsp.cpp"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        "esp_driver_gpio"
+        "esp_driver_i2c"
+        "esp_driver_sdmmc"
+        "sdmmc"
+        "fatfs"
+        "esp_timer"
+    PRIV_REQUIRES
+        "esp_hal_gpio"
+)

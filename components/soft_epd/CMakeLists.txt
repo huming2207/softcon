@@ -1,0 +1,19 @@
+idf_component_register(
+    SRCS
+        "epd_gate_sync.cpp"
+        "soft_epd.cpp"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        "softcon_bsp"
+        "esp_lcd"
+        "esp_driver_mcpwm"
+        "esp_driver_gpio"
+        "esp_timer"
+    PRIV_REQUIRES
+        "esp_hal_gpio"
+        "esp_hal_mcpwm"
+        "esp_hal_lcd"
+        "esp_rom"
+        "soc"
+)

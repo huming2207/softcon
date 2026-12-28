@@ -1,0 +1,16 @@
+idf_component_register(
+    SRCS
+        "main.cpp"
+        "bringup_cli.cpp"
+    INCLUDE_DIRS
+        "."
+    PRIV_REQUIRES
+        "softcon_bsp"
+        "soft_epd"
+        "console"
+        "esp_psram"
+        "esp_timer"
+        "esp_hw_support"
+        "esp_system"
+        "soc"
+)
