@@ -1,6 +1,7 @@
 #include "bringup_cli.hpp"
 #include "soft_epd.hpp"
 #include "softcon_bsp.hpp"
+#include "softcon_pins.hpp"
 
 #include <array>
 #include <cstdio>
@@ -12,8 +13,12 @@
 #include <esp_log.h>
 #include <esp_private/esp_clk.h>
 #include <esp_psram.h>
+#include <esp_rom_sys.h>
 #include <esp_system.h>
 #include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <hal/gpio_ll.h>
 #include <soc/rtc.h>
 
 esp_err_t bringup_cli::init()
@@ -51,7 +56,7 @@ esp_err_t bringup_cli::deinit()
 
 esp_err_t bringup_cli::register_commands()
 {
-    const std::array<esp_console_cmd_t, 12> cmds = {{
+    const std::array<esp_console_cmd_t, 13> cmds = {{
         {
             .command = "sysinfo",
             .help = "Show chip, clock, SRAM/PSRAM, RTC XTAL, and PMIC status",
@@ -147,6 +152,15 @@ esp_err_t bringup_cli::register_commands()
             .help = "Deinitialize soft_epd and drive all EPD pins safe LOW",
             .hint = nullptr,
             .func = &bringup_cli::cmd_bus_stop,
+            .argtable = nullptr,
+            .func_w_context = nullptr,
+            .context = nullptr,
+        },
+        {
+            .command = "pin_id",
+            .help = "Pulse EPD pins with unique burst counts (HV off) for LA mapping",
+            .hint = "[ctrl|data|all] [repeats]",
+            .func = &bringup_cli::cmd_pin_id,
             .argtable = nullptr,
             .func_w_context = nullptr,
             .context = nullptr,
@@ -588,6 +602,101 @@ int bringup_cli::run_bus_stop()
     return 0;
 }
 
+int bringup_cli::run_pin_id(int argc, char **argv)
+{
+    auto *bsp = softcon_bsp::instance();
+    if (bsp->is_epd_powered()) {
+        printf("Refusing pin_id while PMIC HV rails are ON; run 'pmic off' first\n");
+        return 1;
+    }
+
+    const char *group = (argc >= 2) ? argv[1] : "ctrl";
+    bool do_data = false;
+    bool do_ctrl = false;
+    if (std::strcmp(group, "ctrl") == 0) {
+        do_ctrl = true;
+    } else if (std::strcmp(group, "data") == 0) {
+        do_data = true;
+    } else if (std::strcmp(group, "all") == 0) {
+        do_data = true;
+        do_ctrl = true;
+    } else {
+        printf("Usage: pin_id [ctrl|data|all] [repeats]\n");
+        return 1;
+    }
+
+    long repeats = 30;
+    if (argc >= 3) {
+        repeats = std::strtol(argv[2], nullptr, 10);
+        if (repeats <= 0 || repeats > 500) {
+            printf("Invalid repeats (1..500)\n");
+            return 1;
+        }
+    }
+
+    if (soft_epd::instance()->is_initialized()) {
+        soft_epd::instance()->deinit();
+    }
+    bsp->reclaim_epd_gpios_safe_low();
+
+    struct pin_entry_t {
+        const char *name;
+        gpio_num_t gpio;
+        uint8_t pulses;
+    };
+
+    const std::array<pin_entry_t, 15> all_pins = {{
+        {"D0", softcon_pins::EPD_DATA[0], 1},
+        {"D1", softcon_pins::EPD_DATA[1], 2},
+        {"D2", softcon_pins::EPD_DATA[2], 3},
+        {"D3", softcon_pins::EPD_DATA[3], 4},
+        {"D4", softcon_pins::EPD_DATA[4], 5},
+        {"D5", softcon_pins::EPD_DATA[5], 6},
+        {"D6", softcon_pins::EPD_DATA[6], 7},
+        {"D7", softcon_pins::EPD_DATA[7], 8},
+        {"CKH", softcon_pins::EPD_CKH, 1},
+        {"SPH", softcon_pins::EPD_SPH, 2},
+        {"LEH", softcon_pins::EPD_LEH, 3},
+        {"OEH", softcon_pins::EPD_OEH, 4},
+        {"OEV", softcon_pins::EPD_OEV, 5},
+        {"CKV", softcon_pins::EPD_CKV, 6},
+        {"SPV", softcon_pins::EPD_SPV, 7},
+    }};
+
+    printf("Pulsing %s (%ld repeats, 200us H/L):\n", group, repeats);
+    for (size_t i = 0; i < all_pins.size(); i++) {
+        bool is_data = (i < 8);
+        if ((is_data && !do_data) || (!is_data && !do_ctrl)) {
+            continue;
+        }
+        uint8_t pulses = (do_data && do_ctrl) ? static_cast<uint8_t>(i + 1) : all_pins[i].pulses;
+        printf("  %s (IO%d): %u pulse(s)\n", all_pins[i].name, (int)all_pins[i].gpio, pulses);
+    }
+    fflush(stdout);
+
+    for (long r = 0; r < repeats; r++) {
+        for (size_t i = 0; i < all_pins.size(); i++) {
+            bool is_data = (i < 8);
+            if ((is_data && !do_data) || (!is_data && !do_ctrl)) {
+                continue;
+            }
+            uint8_t pulses = (do_data && do_ctrl) ? static_cast<uint8_t>(i + 1) : all_pins[i].pulses;
+            for (uint8_t p = 0; p < pulses; p++) {
+                gpio_ll_set_level(&GPIO, all_pins[i].gpio, 1);
+                esp_rom_delay_us(200);
+                gpio_ll_set_level(&GPIO, all_pins[i].gpio, 0);
+                esp_rom_delay_us(200);
+            }
+            esp_rom_delay_us(2000);
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+
+    bsp->reclaim_epd_gpios_safe_low();
+    printf("pin_id done\n");
+    return 0;
+}
+
 int bringup_cli::run_reboot()
 {
     printf("Rebooting...\n");
@@ -662,6 +771,11 @@ int bringup_cli::cmd_bus_stop(int argc, char **argv)
     (void)argc;
     (void)argv;
     return instance()->run_bus_stop();
+}
+
+int bringup_cli::cmd_pin_id(int argc, char **argv)
+{
+    return instance()->run_pin_id(argc, argv);
 }
 
 int bringup_cli::cmd_reboot(int argc, char **argv)
