@@ -5,8 +5,10 @@
 #include <driver/gpio.h>
 #include <driver/sdmmc_host.h>
 #include <esp_log.h>
+#include <esp_rom_gpio.h>
 #include <esp_vfs_fat.h>
 #include <hal/gpio_ll.h>
+#include <soc/gpio_sig_map.h>
 
 esp_err_t softcon_bsp::init()
 {
@@ -60,11 +62,14 @@ esp_err_t softcon_bsp::deinit()
 
 esp_err_t softcon_bsp::init_safe_gpios()
 {
-    uint64_t out_mask = (1ULL << softcon_pins::PMIC_EN) | (1ULL << softcon_pins::BORDER_1) | (1ULL << softcon_pins::BORDER_2);
+    uint64_t out_mask = (1ULL << softcon_pins::BORDER_1) | (1ULL << softcon_pins::BORDER_2);
     for (gpio_num_t pin : softcon_pins::EPD_DATA) {
         out_mask |= (1ULL << pin);
     }
     for (gpio_num_t pin : softcon_pins::EPD_CTRL) {
+        if (pin == softcon_pins::EPD_CKV) {
+            continue;
+        }
         out_mask |= (1ULL << pin);
     }
 
@@ -79,40 +84,29 @@ esp_err_t softcon_bsp::init_safe_gpios()
         return ret;
     }
 
+    // Drive CKV safe LOW without reserving it so MCPWM generator claims it cleanly.
+    esp_rom_gpio_pad_select_gpio(softcon_pins::EPD_CKV);
+    gpio_ll_set_level(&GPIO, softcon_pins::EPD_CKV, 0);
+    esp_rom_gpio_connect_out_signal(softcon_pins::EPD_CKV, SIG_GPIO_OUT_IDX, false, false);
+    gpio_ll_output_enable(&GPIO, softcon_pins::EPD_CKV);
+
     set_epd_pins_safe_low();
     return ESP_OK;
 }
 
 esp_err_t softcon_bsp::reclaim_epd_gpios_safe_low()
 {
-    uint64_t epd_mask = 0;
-    for (gpio_num_t pin : softcon_pins::EPD_DATA) {
-        epd_mask |= (1ULL << pin);
-    }
-    for (gpio_num_t pin : softcon_pins::EPD_CTRL) {
-        epd_mask |= (1ULL << pin);
-    }
-
     for (gpio_num_t pin : softcon_pins::EPD_DATA) {
         gpio_ll_set_level(&GPIO, pin, 0);
+        esp_rom_gpio_connect_out_signal(pin, SIG_GPIO_OUT_IDX, false, false);
+        gpio_ll_input_disable(&GPIO, pin);
+        gpio_ll_output_enable(&GPIO, pin);
     }
     for (gpio_num_t pin : softcon_pins::EPD_CTRL) {
         gpio_ll_set_level(&GPIO, pin, 0);
-    }
-
-    gpio_config_t cfg = {};
-    cfg.pin_bit_mask = epd_mask;
-    cfg.mode = GPIO_MODE_OUTPUT;
-    esp_err_t ret = gpio_config(&cfg);
-    if (ret != ESP_OK) {
-        return ret;
-    }
-
-    for (gpio_num_t pin : softcon_pins::EPD_DATA) {
-        gpio_ll_set_level(&GPIO, pin, 0);
-    }
-    for (gpio_num_t pin : softcon_pins::EPD_CTRL) {
-        gpio_ll_set_level(&GPIO, pin, 0);
+        esp_rom_gpio_connect_out_signal(pin, SIG_GPIO_OUT_IDX, false, false);
+        gpio_ll_input_disable(&GPIO, pin);
+        gpio_ll_output_enable(&GPIO, pin);
     }
     return ESP_OK;
 }

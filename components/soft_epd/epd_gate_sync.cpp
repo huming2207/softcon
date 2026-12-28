@@ -44,14 +44,13 @@ esp_err_t epd_gate_sync::init(const panel_spec_t &spec, bool use_jp1_loopback)
     actual_on_ns = static_cast<uint32_t>((static_cast<uint64_t>(on_ticks) * 1000000000ULL) / TIMER_RES_HZ);
     loopback_mode = use_jp1_loopback;
 
-    gpio_config_t oe_cfg = {};
-    oe_cfg.pin_bit_mask = (1ULL << softcon_pins::EPD_OEH) | (1ULL << softcon_pins::EPD_OEV);
-    oe_cfg.mode = GPIO_MODE_OUTPUT;
-    esp_err_t ret = gpio_config(&oe_cfg);
-    if (ret != ESP_OK) {
-        return ret;
-    }
+    esp_rom_gpio_connect_out_signal(softcon_pins::EPD_OEH, SIG_GPIO_OUT_IDX, false, false);
+    esp_rom_gpio_connect_out_signal(softcon_pins::EPD_OEV, SIG_GPIO_OUT_IDX, false, false);
+    gpio_ll_output_enable(&GPIO, softcon_pins::EPD_OEH);
+    gpio_ll_output_enable(&GPIO, softcon_pins::EPD_OEV);
     set_oe(false, false);
+
+    esp_err_t ret = ESP_OK;
 
     mcpwm_timer_config_t timer_cfg = {};
     timer_cfg.group_id = MCPWM_GROUP_ID;
@@ -103,15 +102,9 @@ esp_err_t epd_gate_sync::init(const panel_spec_t &spec, bool use_jp1_loopback)
 
     gpio_num_t sync_gpio = softcon_pins::EPD_LEH;
     if (loopback_mode) {
-        gpio_config_t lb_cfg = {};
-        lb_cfg.pin_bit_mask = (1ULL << softcon_pins::CKV_LB);
-        lb_cfg.mode = GPIO_MODE_OUTPUT;
-        ret = gpio_config(&lb_cfg);
-        if (ret != ESP_OK) {
-            deinit();
-            return ret;
-        }
+        esp_rom_gpio_pad_select_gpio(softcon_pins::CKV_LB);
         esp_rom_gpio_connect_out_signal(softcon_pins::CKV_LB, LCD_H_SYNC_PAD_OUT_IDX, false, false);
+        gpio_ll_output_enable(&GPIO, softcon_pins::CKV_LB);
         sync_gpio = softcon_pins::SYNC_LB;
     }
 
@@ -182,11 +175,9 @@ esp_err_t epd_gate_sync::deinit()
     }
 
     if (loopback_mode) {
-        gpio_config_t lb_cfg = {};
-        lb_cfg.pin_bit_mask = (1ULL << softcon_pins::CKV_LB);
-        lb_cfg.mode = GPIO_MODE_OUTPUT;
-        gpio_config(&lb_cfg);
         gpio_ll_set_level(&GPIO, softcon_pins::CKV_LB, 0);
+        esp_rom_gpio_connect_out_signal(softcon_pins::CKV_LB, SIG_GPIO_OUT_IDX, false, false);
+        gpio_ll_output_enable(&GPIO, softcon_pins::CKV_LB);
         loopback_mode = false;
     }
 

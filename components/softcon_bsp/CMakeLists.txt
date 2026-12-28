@@ -14,4 +14,6 @@ idf_component_register(
         "esp_timer"
     PRIV_REQUIRES
         "esp_hal_gpio"
+        "esp_rom"
+        "soc"
 )

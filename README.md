@@ -34,7 +34,7 @@ softcon/
 │   └── bringup_cli.{hpp,cpp}      # Interactive esp_console bring-up shell
 └── components/
     ├── softcon_bsp/               # Pin map, FP9931, TMP75A, BORDER, HV watchdog, SDMMC
-    └── soft_epd/                  # LCD_CAM RGB parallel bus + MCPWM LEH-synced CKV engine
+    └── soft_epd/                  # Direct LCD_CAM + AXI_GDMA parallel bus and MCPWM LEH-synced CKV engine
 ```
 
 Planned next components:
@@ -53,8 +53,6 @@ idf.py -p <PORT> flash monitor
 
 The default console is **UART0 on `J1`** (`IO58`/`IO59`, 115200 baud), with secondary log output on **`J2` USB Serial/JTAG** (`IO33`/`IO34`).
 
-Note: `sdkconfig.defaults` currently specifies `CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y` while the soldered module has 16 MB flash; the binary works as-is and updating to `16MB` is tracked in `doc/bringup_status.md`.
-
 ## Bring-Up CLI (`softcon>`)
 
 | Command | Description |
@@ -70,6 +68,7 @@ Note: `sdkconfig.defaults` currently specifies `CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
 | `bus_info` | Print `soft_epd` timing parameters and frame/ISR counters |
 | `bus_test <walk1\|checker\|line\|solid> [frames] [pclk_mhz] [direct\|jp1]` | Run parallel bus test patterns with **HV-off interlock** for logic-analyzer verification |
 | `bus_stop` | Deinit `soft_epd` and restore EPD pins safe LOW |
+| `pin_id [ctrl\|data\|all] [repeats]` | Pulse each EPD pin with a unique pulse count for logic-analyzer channel mapping (HV-off interlock) |
 | `reboot` | Restart the SoC |
 
 ## Status & Documentation
@@ -77,9 +76,9 @@ Note: `sdkconfig.defaults` currently specifies `CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
 - Architecture & roadmap: [doc/bringup_and_architecture_plan.md](doc/bringup_and_architecture_plan.md)
 - Verified hardware results & pending checks: [doc/bringup_status.md](doc/bringup_status.md)
 
-**Verified on hardware (M1-M2 partial)**: 320 MHz boot, 16 MB flash/PSRAM (`psram_test` PASS: 113.7 MB/s write, 85.6 MB/s read), `XTAL32K` locked (~32768 Hz), `FP9931` (`0x18`) detected, `pmic on/off` toggling `PMIC_PG`, HV rails manually probed good.
+**Verified on hardware (M1-M3)**: 320 MHz boot, 16 MB flash/PSRAM (`psram_test` PASS: 113.7 MB/s write, 85.6 MB/s read), `XTAL32K` locked (~32768 Hz), `FP9931` (`0x18`) + `TMP75A` (`0x48`) over Type A FFC, `pmic on/off` + HV rails good, and M3 parallel bus + direct `IO39` `LEH -> CKV` sync verified bit-exact on a logic analyzer from 8 to 32 MHz (up to 148.4 FPS, 0 byte errors, 0 underruns).
 
-**Next up**: `sd_test`, `breakout_adaptor` (`TMP75A`, `border`), M3 logic-analyzer capture of `bus_test`, then M4 (`epd_waveform`, `epd_fb`, panel first light).
+**Next up**: `sd_test` (with card inserted), `border` HV probe (`J2.38`), then M4 (`epd_waveform`, `epd_fb`, panel first light).
 
 ## License
 

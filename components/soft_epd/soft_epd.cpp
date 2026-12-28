@@ -477,7 +477,7 @@ void IRAM_ATTR soft_epd::fill_bytes_iram(uint8_t *dst, uint8_t val, size_t len)
 void IRAM_ATTR soft_epd::fill_bounce_buf_iram(uint8_t *dst)
 {
     if (!frame_active || active_fill_cb == nullptr || frame_lines_filled >= spec.height) {
-        fill_bytes_iram(dst, 0xCC, bb_size_bytes);
+        fill_bytes_iram(dst, 0, bb_size_bytes);
         return;
     }
 
